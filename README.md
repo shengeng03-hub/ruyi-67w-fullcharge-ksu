@@ -1,4 +1,4 @@
-# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.2
+# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.3
 
 仅限小米 MIX Flip 一代（代号 `ruyi`，原厂 67W HyperCharge、4780mAh）。
 安装脚本会校验设备代号，不是 ruyi 直接中止。已在 HyperOS 4 + KernelSU 系管理器（SukiSU Nova）实机验证。
@@ -29,12 +29,21 @@
 ## 打包与安装
 
 ```sh
-zip -r Ruyi_67W_FullCharge_KSU_v1.2.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md
+zip -r Ruyi_67W_FullCharge_KSU_v1.3.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
 ```
 
 1. KernelSU 管理器 → 模块 → 从存储安装，选择 zip。
 2. 重启。
 3. 用支持小米 67W 协议的充电器 + 6A 线充电，点模块的「操作」按钮看实时温度/电流/功率。
+
+## 界面（v1.3 新增）
+
+模块带 WebUI：在 KernelSU / SukiSU 管理器里点模块的「WebUI」按钮打开，
+每秒刷新显示当前充电功率（进电池）、电池电压/电流、USB 输入电压/电流、
+电池温度、电量、充电协议状态（小米快充协商 / 普通 5V / 未充电）、
+模块档位、内核限流 ccc、输入限流、温控投票和 mi_thermald 状态。
+守护进程每秒把状态写到模块目录 `status.json`，界面读它渲染；
+协议状态按 USB 侧电压判断（≥7.5V 为小米私有快充协商，约 5V 为未协商快充）。
 
 ## 日志与排查
 

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.2.
+# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.3.
 # v1.0 log on the real device: battery cooling_device cur=14/16 and only
 # 0.875A into the battery at 43.1C/56%, i.e. mi_thermald's vote wins between
 # polls. v1.2 therefore pauses the vendor thermal daemon while charging below
@@ -134,6 +134,25 @@ snapshot() {
   log "snap state=$1 temp=${TEMP} cap=${CAP}% batt=${CUR}uA/${VOL}uV usb=${USBI}uA/${USBV}uV icl=${ICL} ccc=${CCC} ccl=${CCL} batt_cdev=${CDEV_CUR}"
 }
 
+
+# Status file for the WebUI (webroot/index.html), refreshed every poll
+write_status() {
+  _bv=$(read_node /sys/class/power_supply/battery/voltage_now)
+  _bi=$(read_node /sys/class/power_supply/battery/current_now)
+  _uv=$(read_node /sys/class/power_supply/usb/voltage_now)
+  _ui=$(read_node /sys/class/power_supply/usb/current_now)
+  _ct=$(read_node /sys/class/power_supply/battery/charge_type)
+  _ut=$(read_node /sys/class/power_supply/usb/usb_type)
+  _ccc=$(read_node /sys/class/power_supply/battery/constant_charge_current)
+  _ccl=$(read_node /sys/class/power_supply/battery/charge_control_limit)
+  _icl=$(read_node /sys/class/power_supply/usb/input_current_limit)
+  _online=$(read_node /sys/class/power_supply/usb/online)
+  _paused=0; [ -n "$STOPPED_SERVICES" ] && _paused=1
+  printf '{"ts":%s,"state":"%s","status":"%s","temp":%s,"cap":%s,"batt_v_uv":%s,"batt_i_ua":%s,"usb_v_uv":%s,"usb_i_ua":%s,"usb_online":%s,"charge_type":"%s","usb_type":"%s","ccc_ua":%s,"ccl":%s,"icl_ua":%s,"thermald_paused":%s}\n' \
+    "$(date +%s)" "$1" "${STATUS:-}" "${TEMP:-0}" "${CAP:-0}" "${_bv:-0}" "${_bi:-0}" "${_uv:-0}" "${_ui:-0}" "${_online:-0}" "$_ct" "$_ut" "${_ccc:-0}" "${_ccl:-0}" "${_icl:-0}" "$_paused" \
+    > "$MODDIR/status.json.tmp" 2>/dev/null && mv "$MODDIR/status.json.tmp" "$MODDIR/status.json" 2>/dev/null
+}
+
 dump_diag_once() {
   {
     echo "== thermal services =="
@@ -155,7 +174,7 @@ dump_diag_once() {
 
 while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 sleep 5
-log "daemon v1.2 started pid=$$ temp_limit=$((TEMP_LIMIT / 10)).$((TEMP_LIMIT % 10))C stop_thermald=$STOP_THERMALD_WHILE_FULL"
+log "daemon v1.3 started pid=$$ temp_limit=$((TEMP_LIMIT / 10)).$((TEMP_LIMIT % 10))C stop_thermald=$STOP_THERMALD_WHILE_FULL"
 dump_diag_once
 
 STATE="idle"
@@ -183,6 +202,7 @@ while true; do
       STATE="idle"
       THROTTLED=0
     fi
+    write_status "idle"
     sleep 2
     continue
   fi
@@ -193,6 +213,7 @@ while true; do
       log "capacity ${CAP}% >= ${CAPACITY_STOP_FORCE}%, stock taper takes over"
       STATE="taper"
     fi
+    write_status "taper"
     sleep 2
     continue
   fi
@@ -236,5 +257,6 @@ while true; do
     snapshot "$STATE"
   fi
 
+  write_status "$STATE"
   sleep "$POLL_SECONDS"
 done

@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MIX Flip 67W 满血充电</title>
+<style>
+  :root{--bg:#0e1116;--card:#171c24;--text:#e8edf4;--muted:#8b96a5;--accent:#ffb340;--green:#3ddc84;--red:#ff6b6b;--border:#232b36}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:20px 16px 32px}
+  h1{font-size:17px;font-weight:600}
+  .sub{color:var(--muted);font-size:12px;margin-top:4px}
+  .hero{background:linear-gradient(160deg,#1d2531,#141a22);border:1px solid var(--border);border-radius:20px;padding:26px 20px;text-align:center;margin-top:18px}
+  .power{font-size:64px;font-weight:700;line-height:1;color:var(--accent);font-variant-numeric:tabular-nums}
+  .power small{font-size:22px;font-weight:600}
+  .power-label{color:var(--muted);font-size:13px;margin-top:8px}
+  .badge{display:inline-block;margin-top:14px;padding:5px 14px;border-radius:999px;font-size:13px;font-weight:600;background:#2a2113;color:var(--accent);border:1px solid #4a3a17}
+  .badge.fast{background:#12301f;color:var(--green);border-color:#1d4d31}
+  .badge.idle{background:#1c232e;color:var(--muted);border-color:var(--border)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px}
+  .card .k{color:var(--muted);font-size:12px}
+  .card .v{font-size:24px;font-weight:650;margin-top:6px;font-variant-numeric:tabular-nums}
+  .card .v small{font-size:13px;color:var(--muted);font-weight:500}
+  .rows{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:6px 16px;margin-top:14px}
+  .row{display:flex;justify-content:space-between;padding:11px 0;border-bottom:1px solid var(--border);font-size:14px}
+  .row:last-child{border-bottom:none}
+  .row .k{color:var(--muted)}
+  .row .v{font-variant-numeric:tabular-nums}
+  .foot{color:var(--muted);font-size:12px;text-align:center;margin-top:18px;line-height:1.7}
+  .warn{color:var(--red)}
+</style>
+</head>
+<body>
+<h1>MIX Flip 一代 · 67W 满血充电</h1>
+<div class="sub">ruyi · KernelSU 模块 v1.3 · 每秒刷新</div>
+
+<div class="hero">
+  <div class="power"><span id="power">--.-</span><small> W</small></div>
+  <div class="power-label">当前充电功率（进电池）</div>
+  <div><span class="badge idle" id="proto">读取中…</span></div>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="k">电池电压</div><div class="v"><span id="battV">--</span> <small>V</small></div></div>
+  <div class="card"><div class="k">电池电流</div><div class="v"><span id="battI">--</span> <small>A</small></div></div>
+  <div class="card"><div class="k">USB 输入电压</div><div class="v"><span id="usbV">--</span> <small>V</small></div></div>
+  <div class="card"><div class="k">USB 输入电流</div><div class="v"><span id="usbI">--</span> <small>A</small></div></div>
+  <div class="card"><div class="k">电池温度</div><div class="v"><span id="temp">--</span> <small>°C</small></div></div>
+  <div class="card"><div class="k">电量</div><div class="v"><span id="cap">--</span> <small>%</small></div></div>
+</div>
+
+<div class="rows">
+  <div class="row"><span class="k">充电协议</span><span class="v" id="protoDetail">--</span></div>
+  <div class="row"><span class="k">模块状态</span><span class="v" id="state">--</span></div>
+  <div class="row"><span class="k">内核限流 ccc</span><span class="v" id="ccc">--</span></div>
+  <div class="row"><span class="k">输入限流</span><span class="v" id="icl">--</span></div>
+  <div class="row"><span class="k">温控投票 ccl</span><span class="v" id="ccl">--</span></div>
+  <div class="row"><span class="k">mi_thermald</span><span class="v" id="thermald">--</span></div>
+</div>
+
+<div class="foot" id="foot">45°C 以下满血 · 45°C 起分级限流 · 49°C 交还原厂温控</div>
+
+<script>
+var MODDIR = "/data/adb/modules/ruyi_67w_fullcharge";
+var seq = 0;
+function exec(cmd, cb) {
+  if (typeof ksu === "undefined" || !ksu.exec) { cb(1, "", "no ksu bridge"); return; }
+  var name = "cb_" + (++seq) + "_" + Date.now();
+  window[name] = function (errno, stdout, stderr) {
+    delete window[name];
+    cb(errno, stdout || "", stderr || "");
+  };
+  try { ksu.exec(cmd, "{}", name); } catch (e) { cb(1, "", String(e)); }
+}
+function $(id) { return document.getElementById(id); }
+function fmt(n, d) { return (Math.round(n * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d); }
+
+var STATE_TEXT = {
+  full: "满血（45°C 以下）", tier1: "限流档 1（45–46.9°C）",
+  tier2: "限流档 2（47–48.9°C）", tier3: "限流档 3（49–50.9°C）",
+  tier4: "大幅限流（≥51°C）", taper: "85% 以上，原厂收尾", idle: "未充电"
+};
+
+function render(s) {
+  var battV = s.batt_v_uv / 1e6, battI = Math.abs(s.batt_i_ua) / 1e6;
+  var usbV = s.usb_v_uv / 1e6, usbI = Math.abs(s.usb_i_ua) / 1e6;
+  var charging = s.status === "Charging";
+  var power = charging ? battV * battI : 0;
+
+  $("power").textContent = fmt(power, 1);
+  $("battV").textContent = fmt(battV, 2);
+  $("battI").textContent = fmt(battI, 2);
+  $("usbV").textContent = fmt(usbV, 2);
+  $("usbI").textContent = fmt(usbI, 2);
+  $("temp").textContent = fmt(s.temp / 10, 1);
+  $("cap").textContent = s.cap;
+  $("state").textContent = STATE_TEXT[s.state] || s.state;
+  $("ccc").textContent = fmt(s.ccc_ua / 1e6, 2) + " A";
+  $("icl").textContent = fmt(s.icl_ua / 1e6, 1) + " A";
+  $("ccl").textContent = s.ccl;
+  $("thermald").textContent = s.thermald_paused ? "已暂停（模块接管）" : "运行中（原厂温控）";
+
+  // Protocol inference: Xiaomi 67W negotiates ~8.5-11V on the USB side;
+  // plain 5V means no fast-charge handshake.
+  var proto, cls, detail;
+  if (!charging || !s.usb_online) {
+    proto = "未充电"; cls = "badge idle"; detail = "未连接充电器";
+  } else if (usbV >= 7.5) {
+    proto = "小米快充协商中"; cls = "badge fast";
+    detail = "小米私有快充（USB " + fmt(usbV, 1) + "V 高压低流，电荷泵降压）";
+  } else if (usbV >= 4.5) {
+    proto = "普通 5V 充电"; cls = "badge";
+    detail = "5V 充电，未协商快充（检查充电器/线材协议）";
+  } else {
+    proto = "协商中…"; cls = "badge"; detail = "正在协商";
+  }
+  if (s.charge_type) detail += " · charge_type=" + s.charge_type;
+  var badge = $("proto");
+  badge.textContent = proto; badge.className = cls;
+  $("protoDetail").textContent = detail;
+
+  var age = Math.floor(Date.now() / 1000) - s.ts;
+  $("foot").innerHTML = age > 5
+    ? "<span class='warn'>状态数据 " + age + " 秒未更新，守护进程可能未运行（装完需重启）</span>"
+    : "45°C 以下满血 · 45°C 起分级限流 · 49°C 交还原厂温控";
+}
+
+function refresh() {
+  exec("cat " + MODDIR + "/status.json", function (errno, stdout) {
+    if (errno === 0 && stdout) {
+      try { render(JSON.parse(stdout)); return; } catch (e) {}
+    }
+    $("proto").textContent = "读不到状态";
+    $("foot").innerHTML = "<span class='warn'>读不到 status.json：模块装完后需要重启，守护进程才会生成状态文件</span>";
+  });
+}
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
