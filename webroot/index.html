@@ -33,7 +33,7 @@
 </head>
 <body>
 <h1>MIX Flip 一代 · 67W 满血充电</h1>
-<div class="sub">ruyi · KernelSU 模块 v1.3 · 每秒刷新</div>
+<div class="sub">ruyi · KernelSU 模块 v1.4 · 每秒刷新</div>
 
 <div class="hero">
   <div class="power"><span id="power">--.-</span><small> W</small></div>
@@ -54,12 +54,13 @@
   <div class="row"><span class="k">充电协议</span><span class="v" id="protoDetail">--</span></div>
   <div class="row"><span class="k">模块状态</span><span class="v" id="state">--</span></div>
   <div class="row"><span class="k">内核限流 ccc</span><span class="v" id="ccc">--</span></div>
+  <div class="row"><span class="k">ccc 直写探测</span><span class="v" id="probe">--</span></div>
   <div class="row"><span class="k">输入限流</span><span class="v" id="icl">--</span></div>
   <div class="row"><span class="k">温控投票 ccl</span><span class="v" id="ccl">--</span></div>
   <div class="row"><span class="k">mi_thermald</span><span class="v" id="thermald">--</span></div>
 </div>
 
-<div class="foot" id="foot">45°C 以下满血 · 45°C 起分级限流 · 49°C 交还原厂温控</div>
+<div class="foot" id="foot">v1.4 无温度分档 · 全程满血上限 · 内核 JEITA/恒压保护仍在</div>
 
 <script>
 var MODDIR = "/data/adb/modules/ruyi_67w_fullcharge";
@@ -77,9 +78,11 @@ function $(id) { return document.getElementById(id); }
 function fmt(n, d) { return (Math.round(n * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d); }
 
 var STATE_TEXT = {
-  full: "满血（45°C 以下）", tier1: "限流档 1（45–46.9°C）",
-  tier2: "限流档 2（47–48.9°C）", tier3: "限流档 3（49–50.9°C）",
-  tier4: "大幅限流（≥51°C）", taper: "85% 以上，原厂收尾", idle: "未充电"
+  full: "满血（无温度分档）", cutoff: "安全熔断（已交还原厂温控）",
+  taper: "85% 以上，原厂恒压收尾", idle: "未充电"
+};
+var PROBE_TEXT = {
+  stuck: "写入生效", overwritten: "被内核投票覆盖", "": "探测中…"
 };
 
 function render(s) {
@@ -97,6 +100,7 @@ function render(s) {
   $("cap").textContent = s.cap;
   $("state").textContent = STATE_TEXT[s.state] || s.state;
   $("ccc").textContent = fmt(s.ccc_ua / 1e6, 2) + " A";
+  $("probe").textContent = PROBE_TEXT[s.ccc_probe || ""] || s.ccc_probe;
   $("icl").textContent = fmt(s.icl_ua / 1e6, 1) + " A";
   $("ccl").textContent = s.ccl;
   $("thermald").textContent = s.thermald_paused ? "已暂停（模块接管）" : "运行中（原厂温控）";
@@ -123,7 +127,7 @@ function render(s) {
   var age = Math.floor(Date.now() / 1000) - s.ts;
   $("foot").innerHTML = age > 5
     ? "<span class='warn'>状态数据 " + age + " 秒未更新，守护进程可能未运行（装完需重启）</span>"
-    : "45°C 以下满血 · 45°C 起分级限流 · 49°C 交还原厂温控";
+    : "v1.4 无温度分档 · 全程满血上限 · 内核 JEITA/恒压保护仍在";
 }
 
 function refresh() {

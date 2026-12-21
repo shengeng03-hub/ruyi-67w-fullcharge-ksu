@@ -1,28 +1,26 @@
 #!/system/bin/sh
-# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.3.
-# v1.0 log on the real device: battery cooling_device cur=14/16 and only
-# 0.875A into the battery at 43.1C/56%, i.e. mi_thermald's vote wins between
-# polls. v1.2 therefore pauses the vendor thermal daemon while charging below
-# the temperature limit (kernel thermal zones for CPU/GPU stay active), clears
-# its charge vote, and restarts it as soon as throttling should apply.
+# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.4.
+# v1.4 (user request): all battery-temperature tiers removed. While charging
+# the daemon always pauses the vendor thermal daemon, clears every charge
+# cooling vote it can reach, and forces every writable charge ceiling to max.
+# The kernel JEITA step-charge voter and CV voltage taper may still cap the
+# effective current (constant_charge_current readback); the periodic ccc
+# probe logs whether a direct write sticks or the kernel voter overrides it.
+# WARNING: no temperature protection from this module anymore. An optional
+# hard cutoff can be re-enabled via SAFETY_CUTOFF_TEMP in config.conf.
 
 MODDIR=${0%/*}
 LOG="$MODDIR/charge.log"
 LOCK="$MODDIR/.daemon.lock"
 
-TEMP_LIMIT=450
-TEMP_RECOVER=438
 CAPACITY_STOP_FORCE=85
-FULL_FCC_UA=12200000
+FULL_FCC_UA=15000000
 FULL_INPUT_UA=6000000
-TIER1_FCC_UA=8000000
-TIER1_INPUT_UA=4500000
-TIER2_FCC_UA=5500000
-TIER2_INPUT_UA=3000000
-TIER3_FCC_UA=3000000
-TIER3_INPUT_UA=2000000
-TIER4_FCC_UA=1500000
-TIER4_INPUT_UA=1000000
+# Optional hard safety cutoff in 0.1C (e.g. 550 = 55.0C): above it the daemon
+# hands control back to stock thermal. 0 = disabled (v1.4 default per user).
+SAFETY_CUTOFF_TEMP=0
+# Periodically probe whether writing constant_charge_current sticks.
+CCC_PROBE=1
 POLL_SECONDS=1
 STOP_THERMALD_WHILE_FULL=1
 [ -f "$MODDIR/config.conf" ] && . "$MODDIR/config.conf"
@@ -60,6 +58,11 @@ FCC_NODES="
 /sys/class/power_supply/battery/constant_charge_current
 /sys/class/power_supply/battery/current_max
 /sys/class/power_supply/battery/fast_charge_current
+/sys/class/power_supply/battery/charge_current_limit
+/sys/class/power_supply/main/constant_charge_current_max
+/sys/class/power_supply/main/constant_charge_current
+/sys/class/power_supply/charge-pump/constant_charge_current_max
+/sys/class/power_supply/cp-charge-pump/constant_charge_current_max
 /sys/class/power_supply/bms/constant_charge_current_max
 /sys/class/power_supply/bms/fastchg_current_limit
 /sys/class/qcom-battery/constant_charge_current_max
@@ -94,6 +97,35 @@ BATT_CDEV=$(battery_cooling_device)
 clear_thermal_throttle() {
   for n in $THERMAL_NODES; do write_node "$n" 0; done
   [ -n "$BATT_CDEV" ] && write_node "$BATT_CDEV/cur_state" 0
+  # v1.4: clear every charge-related cooling device, not just "battery"
+  for d in /sys/class/thermal/cooling_device*; do
+    _t=$(cat "$d/type" 2>/dev/null)
+    case "$_t" in
+      *batt*|*charg*|*usb*|*cp*|*pump*) write_node "$d/cur_state" 0 ;;
+    esac
+  done
+}
+
+# Probe: write FULL_FCC_UA straight into constant_charge_current, wait a
+# second, read back. If the readback stays at the written value the write
+# sticks; if it falls back to a lower value the kernel JEITA/step-charge
+# voter is overriding us and only a kernel change could remove that cap.
+CCC_PROBE_RESULT=""
+ccc_probe() {
+  [ "$CCC_PROBE" = "1" ] || return 0
+  _node=/sys/class/power_supply/battery/constant_charge_current
+  [ -f "$_node" ] || return 0
+  _before=$(read_node "$_node")
+  echo "$FULL_FCC_UA" > "$_node" 2>/dev/null
+  sleep 1
+  _after=$(read_node "$_node")
+  case "$_after" in ''|*[!0-9]*) _after=0 ;; esac
+  if [ "$_after" -ge $((FULL_FCC_UA * 9 / 10)) ]; then
+    CCC_PROBE_RESULT="stuck"
+  else
+    CCC_PROBE_RESULT="overwritten"
+  fi
+  log "ccc probe: before=${_before} wrote=${FULL_FCC_UA} readback=${_after} -> $CCC_PROBE_RESULT"
 }
 
 # Vendor thermal daemon handling
@@ -131,7 +163,7 @@ snapshot() {
   ICL=$(read_node /sys/class/power_supply/usb/input_current_limit)
   CDEV_CUR=""
   [ -n "$BATT_CDEV" ] && CDEV_CUR=$(read_node "$BATT_CDEV/cur_state")
-  log "snap state=$1 temp=${TEMP} cap=${CAP}% batt=${CUR}uA/${VOL}uV usb=${USBI}uA/${USBV}uV icl=${ICL} ccc=${CCC} ccl=${CCL} batt_cdev=${CDEV_CUR}"
+  log "snap state=$1 temp=${TEMP} cap=${CAP}% batt=${CUR}uA/${VOL}uV usb=${USBI}uA/${USBV}uV icl=${ICL} ccc=${CCC} ccl=${CCL} batt_cdev=${CDEV_CUR} probe=${CCC_PROBE_RESULT:-}"
 }
 
 
@@ -148,8 +180,8 @@ write_status() {
   _icl=$(read_node /sys/class/power_supply/usb/input_current_limit)
   _online=$(read_node /sys/class/power_supply/usb/online)
   _paused=0; [ -n "$STOPPED_SERVICES" ] && _paused=1
-  printf '{"ts":%s,"state":"%s","status":"%s","temp":%s,"cap":%s,"batt_v_uv":%s,"batt_i_ua":%s,"usb_v_uv":%s,"usb_i_ua":%s,"usb_online":%s,"charge_type":"%s","usb_type":"%s","ccc_ua":%s,"ccl":%s,"icl_ua":%s,"thermald_paused":%s}\n' \
-    "$(date +%s)" "$1" "${STATUS:-}" "${TEMP:-0}" "${CAP:-0}" "${_bv:-0}" "${_bi:-0}" "${_uv:-0}" "${_ui:-0}" "${_online:-0}" "$_ct" "$_ut" "${_ccc:-0}" "${_ccl:-0}" "${_icl:-0}" "$_paused" \
+  printf '{"ts":%s,"state":"%s","status":"%s","temp":%s,"cap":%s,"batt_v_uv":%s,"batt_i_ua":%s,"usb_v_uv":%s,"usb_i_ua":%s,"usb_online":%s,"charge_type":"%s","usb_type":"%s","ccc_ua":%s,"ccl":%s,"icl_ua":%s,"thermald_paused":%s,"ccc_probe":"%s","fcc_target_ua":%s}\n' \
+    "$(date +%s)" "$1" "${STATUS:-}" "${TEMP:-0}" "${CAP:-0}" "${_bv:-0}" "${_bi:-0}" "${_uv:-0}" "${_ui:-0}" "${_online:-0}" "$_ct" "$_ut" "${_ccc:-0}" "${_ccl:-0}" "${_icl:-0}" "$_paused" "${CCC_PROBE_RESULT:-}" "$FULL_FCC_UA" \
     > "$MODDIR/status.json.tmp" 2>/dev/null && mv "$MODDIR/status.json.tmp" "$MODDIR/status.json" 2>/dev/null
 }
 
@@ -169,16 +201,27 @@ dump_diag_once() {
       [ -f "$n" ] && echo "$n = $(cat "$n" 2>/dev/null) writable=$([ -w "$n" ] && echo yes || echo no)"
     done
     echo "battery cooling device: $BATT_CDEV cur=$(read_node "$BATT_CDEV/cur_state") max=$(read_node "$BATT_CDEV/max_state")"
+    echo "== all cooling devices =="
+    for d in /sys/class/thermal/cooling_device*; do
+      echo "$d type=$(cat "$d/type" 2>/dev/null) cur=$(read_node "$d/cur_state") max=$(read_node "$d/max_state")"
+    done
+    echo "== power_supply entries =="
+    for d in /sys/class/power_supply/*; do
+      echo "[$d] $(ls "$d" 2>/dev/null | tr '\n' ' ')"
+    done
+    echo "== debugfs charger/voter candidates =="
+    ls /sys/kernel/debug/qcom-battery /sys/kernel/debug/battery /sys/kernel/debug/charger /sys/kernel/debug/pmic-voter /sys/kernel/debug/voter 2>/dev/null
+    find /sys/kernel/debug -maxdepth 2 \( -iname '*voter*' -o -iname '*jeita*' -o -iname '*step*chg*' -o -iname '*fcc*' \) 2>/dev/null | head -40
+    find /sys/class/power_supply -maxdepth 2 \( -iname '*jeita*' -o -iname '*step*' -o -iname '*voter*' \) 2>/dev/null | head -40
   } >> "$LOG" 2>/dev/null
 }
 
 while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 sleep 5
-log "daemon v1.3 started pid=$$ temp_limit=$((TEMP_LIMIT / 10)).$((TEMP_LIMIT % 10))C stop_thermald=$STOP_THERMALD_WHILE_FULL"
+log "daemon v1.4 started pid=$$ mode=no-temp-tiers fcc_target=${FULL_FCC_UA} safety_cutoff=${SAFETY_CUTOFF_TEMP} stop_thermald=$STOP_THERMALD_WHILE_FULL"
 dump_diag_once
 
 STATE="idle"
-THROTTLED=0
 TICK=0
 
 while true; do
@@ -200,7 +243,6 @@ while true; do
       thermald_resume
       log "not charging (status=$STATUS), stock control restored"
       STATE="idle"
-      THROTTLED=0
     fi
     write_status "idle"
     sleep 2
@@ -218,42 +260,35 @@ while true; do
     continue
   fi
 
-  if [ "$THROTTLED" = "1" ] && [ "$TEMP" -le "$TEMP_RECOVER" ]; then
-    THROTTLED=0
-    log "temp back to $((TEMP / 10)).$((TEMP % 10))C, full charge restored"
-  fi
-  [ "$TEMP" -ge "$TEMP_LIMIT" ] && THROTTLED=1
-
-  if [ "$THROTTLED" = "0" ]; then
-    thermald_pause
-    clear_thermal_throttle
-    apply_limits "$FULL_FCC_UA" "$FULL_INPUT_UA"
-    NEW_STATE="full"
-  else
-    # Keep mi_thermald paused through tier1/tier2: resuming it at 45C made it
-    # slam charge_control_limit back to 15/16 (seen in v1.1 log). Our own
-    # tier limits do the reduction; hand back to stock only from 49C.
-    if [ "$TEMP" -lt 490 ]; then thermald_pause; else thermald_resume; fi
-    if [ "$TEMP" -lt 470 ]; then
-      apply_limits "$TIER1_FCC_UA" "$TIER1_INPUT_UA"; NEW_STATE="tier1"
-    elif [ "$TEMP" -lt 490 ]; then
-      apply_limits "$TIER2_FCC_UA" "$TIER2_INPUT_UA"; NEW_STATE="tier2"
-    elif [ "$TEMP" -lt 510 ]; then
-      apply_limits "$TIER3_FCC_UA" "$TIER3_INPUT_UA"; NEW_STATE="tier3"
-    else
-      apply_limits "$TIER4_FCC_UA" "$TIER4_INPUT_UA"; NEW_STATE="tier4"
+  # Optional hard safety cutoff (disabled by default in v1.4)
+  if [ "$SAFETY_CUTOFF_TEMP" -gt 0 ] 2>/dev/null && [ "$TEMP" -ge "$SAFETY_CUTOFF_TEMP" ]; then
+    if [ "$STATE" != "cutoff" ]; then
+      thermald_resume
+      log "SAFETY CUTOFF: temp $((TEMP / 10)).$((TEMP % 10))C >= $((SAFETY_CUTOFF_TEMP / 10)).$((SAFETY_CUTOFF_TEMP % 10))C, stock thermal restored"
+      STATE="cutoff"
+      snapshot "$STATE"
     fi
+    write_status "cutoff"
+    sleep 2
+    continue
   fi
+
+  # v1.4: no temperature tiers. Always full ceilings while charging.
+  thermald_pause
+  clear_thermal_throttle
+  apply_limits "$FULL_FCC_UA" "$FULL_INPUT_UA"
+  NEW_STATE="full"
 
   if [ "$NEW_STATE" != "$STATE" ]; then
     STATE="$NEW_STATE"
     snapshot "$STATE"
   fi
 
-  # Periodic snapshot every ~30s while charging, to verify real power
+  # Periodic snapshot + ccc probe every ~30s while charging
   TICK=$((TICK + 1))
   if [ "$TICK" -ge 30 ]; then
     TICK=0
+    ccc_probe
     snapshot "$STATE"
   fi
 

@@ -4,7 +4,8 @@ MODDIR=${0%/*}
 echo "== MIX Flip (ruyi) 67W 满血充电 =="
 echo "状态: $(cat /sys/class/power_supply/battery/status 2>/dev/null)"
 TEMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
-[ -n "$TEMP" ] && echo "电池温度: $((TEMP / 10)).$((TEMP % 10))°C (45°C 起降功率)"
+[ -n "$TEMP" ] && echo "电池温度: $((TEMP / 10)).$((TEMP % 10))°C (v1.4 无温度分档)"
+echo "内核限流 ccc: $(cat /sys/class/power_supply/battery/constant_charge_current 2>/dev/null) uA"
 echo "电量: $(cat /sys/class/power_supply/battery/capacity 2>/dev/null)%"
 CUR=$(cat /sys/class/power_supply/battery/current_now 2>/dev/null)
 VOL=$(cat /sys/class/power_supply/battery/voltage_now 2>/dev/null)

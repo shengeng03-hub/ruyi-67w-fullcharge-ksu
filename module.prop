@@ -1,6 +1,6 @@
 id=ruyi_67w_fullcharge
 name=MIX Flip (ruyi) 67W 满血充电
-version=v1.3
-versionCode=13
+version=v1.4
+versionCode=14
 author=小星野
-description=仅限 MIX Flip 一代 (ruyi)：电池温度低于45°C时解除温控降功率、放开67W充电上限；45°C起分级降功率，51°C起大幅限流。KernelSU 模块。
+description=仅限 MIX Flip 一代 (ruyi)：v1.4 删除全部温度分档，充电全程满血上限、暂停厂商温控并清除充电冷却投票。内核 JEITA/恒压保护仍在。无温度保护，充电请勿离人。KernelSU 模块。
