@@ -1,4 +1,6 @@
-# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.5
+# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.6
+
+v1.6 修复（审计发现）：v1.4/v1.5 清除充电冷却投票时用的 `*cp*` 匹配在 ruyi 上会误伤 CPU 冷却设备（`cpufreq-cpu*`、`cpu-cluster*`、`cpu-hotplug*`、`pause-cpu*`，已用实机 cooling device 清单核实），等于每秒把 CPU 温控投票清零、削弱 SoC 热保护；v1.6 只清充电路径设备（ruyi 上实际只有 `battery`）。另加：分档下切 0.3°C 防抖（避免温度在档位边界抖动时限流反复跳变刷日志）、`mi_thermald` 若被 init 重启会自动再次暂停、`status.json` 的目标电流改为实际档位值。50°C 分档策略与 v1.5 一致。
 
 仅限小米 MIX Flip 一代（代号 `ruyi`，原厂 67W HyperCharge、4780mAh）。
 安装脚本会校验设备代号，不是 ruyi 直接中止。已在 HyperOS 4 + KernelSU 系管理器（SukiSU Nova）实机验证。
@@ -31,12 +33,13 @@
 - v1.2（暂停延续到 48.9°C、49°C 交还）：58%→69% 约 4 分钟，平均进电池约 31W（起始 41.8°C）；45.0°C 切档时保持 5.82A（约 25W），不再断流。
 - v1.3（加 WebUI）：2026-12-21 冷机测试 7%→13%、电池 13–14°C，平均约 18.4W、峰值快照 19.1W，ccc 卡 5.0A（低温 JEITA）。
 - v1.4（删除全部温度分档 + ccc 探测）：交付后用户改为 50°C 起降功率，v1.5 在 v1.4 基础上恢复分档并把阈值抬到 50°C，ccc 探测与诊断转储保留。
-- v1.5 待实测：看 ccc 探测结果、甜点区（电池 25–30°C、电量 <30%）峰值与 50°C 切档是否平滑。
+- v1.5 未实测即被 v1.6 取代（审计发现冷却投票误清 CPU 温控设备，见上）。
+- v1.6 待实测：看 ccc 探测结果、甜点区（电池 25–30°C、电量 <30%）峰值与 50°C 切档是否平滑。
 
 ## 打包与安装
 
 ```sh
-zip -r Ruyi_67W_FullCharge_KSU_v1.5.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
+zip -r Ruyi_67W_FullCharge_KSU_v1.6.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
 ```
 
 1. KernelSU 管理器 → 模块 → 从存储安装，选择 zip（覆盖安装即可）。

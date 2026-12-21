@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.5.
+# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.6.
 # v1.5 (user request): temperature tiers restored with the limit raised to
 # 50.0C battery temperature. Below 50C the daemon pauses the vendor thermal
 # daemon, clears every charge cooling vote it can reach, and forces every
@@ -8,6 +8,11 @@
 # CV voltage taper may still cap the effective current
 # (constant_charge_current readback); the periodic ccc probe logs whether a
 # direct write sticks or the kernel voter overrides it.
+# v1.6 fixes: the cooling-device clear pattern no longer matches CPU cooling
+# devices (v1.4/v1.5 used *cp*, which on ruyi also hits cpufreq-cpu*,
+# cpu-cluster*, cpu-hotplug* and pause-cpu*); tier changes get 0.3C downward
+# hysteresis so the state does not flap at a boundary; a restarted thermal
+# service is re-paused; status.json reports the actually applied FCC target.
 
 MODDIR=${0%/*}
 LOG="$MODDIR/charge.log"
@@ -109,11 +114,14 @@ BATT_CDEV=$(battery_cooling_device)
 clear_thermal_throttle() {
   for n in $THERMAL_NODES; do write_node "$n" 0; done
   [ -n "$BATT_CDEV" ] && write_node "$BATT_CDEV/cur_state" 0
-  # v1.4: clear every charge-related cooling device, not just "battery"
+  # Clear every charge-path cooling device, not just "battery".
+  # NEVER match *cp* here: on ruyi that also hits cpufreq-cpu*, cpu-cluster*,
+  # cpu-hotplug* and pause-cpu* CPU cooling devices and fights CPU thermal
+  # throttling (v1.4/v1.5 bug, confirmed against the device's cooling list).
   for d in /sys/class/thermal/cooling_device*; do
     _t=$(cat "$d/type" 2>/dev/null)
     case "$_t" in
-      *batt*|*charg*|*usb*|*cp*|*pump*) write_node "$d/cur_state" 0 ;;
+      battery|*batt*|*charg*|*usb*|*pump*|cp_charge*|charge_pump*) write_node "$d/cur_state" 0 ;;
     esac
   done
 }
@@ -145,12 +153,13 @@ THERMALD_SERVICES="mi_thermald thermal-engine thermald vendor.thermal-engine mi-
 STOPPED_SERVICES=""
 thermald_pause() {
   [ "$STOP_THERMALD_WHILE_FULL" = "1" ] || return 0
-  [ -n "$STOPPED_SERVICES" ] && return 0
   for s in $THERMALD_SERVICES; do
     if [ "$(getprop init.svc.$s)" = "running" ]; then
       stop "$s" 2>/dev/null
-      STOPPED_SERVICES="$STOPPED_SERVICES $s"
-      log "paused thermal service: $s"
+      case " $STOPPED_SERVICES " in
+        *" $s "*) log "re-paused thermal service (had restarted): $s" ;;
+        *) STOPPED_SERVICES="$STOPPED_SERVICES $s"; log "paused thermal service: $s" ;;
+      esac
     fi
   done
 }
@@ -193,7 +202,7 @@ write_status() {
   _online=$(read_node /sys/class/power_supply/usb/online)
   _paused=0; [ -n "$STOPPED_SERVICES" ] && _paused=1
   printf '{"ts":%s,"state":"%s","status":"%s","temp":%s,"cap":%s,"batt_v_uv":%s,"batt_i_ua":%s,"usb_v_uv":%s,"usb_i_ua":%s,"usb_online":%s,"charge_type":"%s","usb_type":"%s","ccc_ua":%s,"ccl":%s,"icl_ua":%s,"thermald_paused":%s,"ccc_probe":"%s","fcc_target_ua":%s}\n' \
-    "$(date +%s)" "$1" "${STATUS:-}" "${TEMP:-0}" "${CAP:-0}" "${_bv:-0}" "${_bi:-0}" "${_uv:-0}" "${_ui:-0}" "${_online:-0}" "$_ct" "$_ut" "${_ccc:-0}" "${_ccl:-0}" "${_icl:-0}" "$_paused" "${CCC_PROBE_RESULT:-}" "$FULL_FCC_UA" \
+    "$(date +%s)" "$1" "${STATUS:-}" "${TEMP:-0}" "${CAP:-0}" "${_bv:-0}" "${_bi:-0}" "${_uv:-0}" "${_ui:-0}" "${_online:-0}" "$_ct" "$_ut" "${_ccc:-0}" "${_ccl:-0}" "${_icl:-0}" "$_paused" "${CCC_PROBE_RESULT:-}" "${APPLIED_FCC:-$FULL_FCC_UA}" \
     > "$MODDIR/status.json.tmp" 2>/dev/null && mv "$MODDIR/status.json.tmp" "$MODDIR/status.json" 2>/dev/null
 }
 
@@ -230,11 +239,13 @@ dump_diag_once() {
 
 while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 sleep 5
-log "daemon v1.5 started pid=$$ temp_limit=$((TEMP_LIMIT / 10)).$((TEMP_LIMIT % 10))C fcc_target=${FULL_FCC_UA} safety_cutoff=${SAFETY_CUTOFF_TEMP} stop_thermald=$STOP_THERMALD_WHILE_FULL"
+log "daemon v1.6 started pid=$$ temp_limit=$((TEMP_LIMIT / 10)).$((TEMP_LIMIT % 10))C fcc_target=${FULL_FCC_UA} safety_cutoff=${SAFETY_CUTOFF_TEMP} stop_thermald=$STOP_THERMALD_WHILE_FULL"
 dump_diag_once
 
 STATE="idle"
 THROTTLED=0
+CUR_TIER=0
+APPLIED_FCC=$FULL_FCC_UA
 TICK=0
 
 while true; do
@@ -257,6 +268,7 @@ while true; do
       log "not charging (status=$STATUS), stock control restored"
       STATE="idle"
       THROTTLED=0
+      CUR_TIER=0
     fi
     write_status "idle"
     sleep 2
@@ -295,24 +307,36 @@ while true; do
   [ "$TEMP" -ge "$TEMP_LIMIT" ] && THROTTLED=1
 
   if [ "$THROTTLED" = "0" ]; then
+    CUR_TIER=0
     thermald_pause
     clear_thermal_throttle
     apply_limits "$FULL_FCC_UA" "$FULL_INPUT_UA"
+    APPLIED_FCC=$FULL_FCC_UA
     NEW_STATE="full"
   else
+    # Tier from temperature, with 0.3C downward hysteresis: move up the
+    # moment a boundary is crossed, move down only once the temperature is
+    # 0.3C below the current tier's lower boundary, so the state (and the
+    # applied limit) does not flap when the sensor hovers at a boundary.
+    if [ "$TEMP" -ge $((TEMP_LIMIT + 60)) ]; then WANT_TIER=4
+    elif [ "$TEMP" -ge $((TEMP_LIMIT + 40)) ]; then WANT_TIER=3
+    elif [ "$TEMP" -ge $((TEMP_LIMIT + 20)) ]; then WANT_TIER=2
+    else WANT_TIER=1; fi
+    if [ "$WANT_TIER" -lt "$CUR_TIER" ]; then
+      _lower=$((TEMP_LIMIT + (CUR_TIER - 1) * 20))
+      [ "$TEMP" -gt $((_lower - 3)) ] && WANT_TIER=$CUR_TIER
+    fi
+    CUR_TIER=$WANT_TIER
     # Keep mi_thermald paused through tier1/tier2: resuming it at the limit
     # made it slam charge_control_limit back to 15/16 (seen in v1.1 log).
-    # Our own tier limits do the reduction; hand back to stock at +4.0C.
-    if [ "$TEMP" -lt $((TEMP_LIMIT + 40)) ]; then thermald_pause; else thermald_resume; fi
-    if [ "$TEMP" -lt $((TEMP_LIMIT + 20)) ]; then
-      apply_limits "$TIER1_FCC_UA" "$TIER1_INPUT_UA"; NEW_STATE="tier1"
-    elif [ "$TEMP" -lt $((TEMP_LIMIT + 40)) ]; then
-      apply_limits "$TIER2_FCC_UA" "$TIER2_INPUT_UA"; NEW_STATE="tier2"
-    elif [ "$TEMP" -lt $((TEMP_LIMIT + 60)) ]; then
-      apply_limits "$TIER3_FCC_UA" "$TIER3_INPUT_UA"; NEW_STATE="tier3"
-    else
-      apply_limits "$TIER4_FCC_UA" "$TIER4_INPUT_UA"; NEW_STATE="tier4"
-    fi
+    # Our own tier limits do the reduction; hand back to stock at tier3.
+    if [ "$CUR_TIER" -le 2 ]; then thermald_pause; else thermald_resume; fi
+    case "$CUR_TIER" in
+      1) apply_limits "$TIER1_FCC_UA" "$TIER1_INPUT_UA"; APPLIED_FCC=$TIER1_FCC_UA; NEW_STATE="tier1" ;;
+      2) apply_limits "$TIER2_FCC_UA" "$TIER2_INPUT_UA"; APPLIED_FCC=$TIER2_FCC_UA; NEW_STATE="tier2" ;;
+      3) apply_limits "$TIER3_FCC_UA" "$TIER3_INPUT_UA"; APPLIED_FCC=$TIER3_FCC_UA; NEW_STATE="tier3" ;;
+      *) apply_limits "$TIER4_FCC_UA" "$TIER4_INPUT_UA"; APPLIED_FCC=$TIER4_FCC_UA; NEW_STATE="tier4" ;;
+    esac
   fi
 
   if [ "$NEW_STATE" != "$STATE" ]; then
