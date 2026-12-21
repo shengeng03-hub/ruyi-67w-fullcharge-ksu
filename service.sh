@@ -1,23 +1,35 @@
 #!/system/bin/sh
-# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.4.
-# v1.4 (user request): all battery-temperature tiers removed. While charging
-# the daemon always pauses the vendor thermal daemon, clears every charge
-# cooling vote it can reach, and forces every writable charge ceiling to max.
-# The kernel JEITA step-charge voter and CV voltage taper may still cap the
-# effective current (constant_charge_current readback); the periodic ccc
-# probe logs whether a direct write sticks or the kernel voter overrides it.
-# WARNING: no temperature protection from this module anymore. An optional
-# hard cutoff can be re-enabled via SAFETY_CUTOFF_TEMP in config.conf.
+# MIX Flip (ruyi) 67W full-charge daemon for KernelSU, v1.5.
+# v1.5 (user request): temperature tiers restored with the limit raised to
+# 50.0C battery temperature. Below 50C the daemon pauses the vendor thermal
+# daemon, clears every charge cooling vote it can reach, and forces every
+# writable charge ceiling to max; from 50C it steps down in 2C tiers and
+# hands back to stock thermal at 54C. The kernel JEITA step-charge voter and
+# CV voltage taper may still cap the effective current
+# (constant_charge_current readback); the periodic ccc probe logs whether a
+# direct write sticks or the kernel voter overrides it.
 
 MODDIR=${0%/*}
 LOG="$MODDIR/charge.log"
 LOCK="$MODDIR/.daemon.lock"
 
+# Battery temperature (0.1C) where power reduction starts / recovers
+TEMP_LIMIT=500
+TEMP_RECOVER=488
 CAPACITY_STOP_FORCE=85
 FULL_FCC_UA=15000000
 FULL_INPUT_UA=6000000
-# Optional hard safety cutoff in 0.1C (e.g. 550 = 55.0C): above it the daemon
-# hands control back to stock thermal. 0 = disabled (v1.4 default per user).
+# Tiers above TEMP_LIMIT, each 2.0C wide (tier4 = TEMP_LIMIT+6.0C and up)
+TIER1_FCC_UA=8000000
+TIER1_INPUT_UA=4500000
+TIER2_FCC_UA=5500000
+TIER2_INPUT_UA=3000000
+TIER3_FCC_UA=3000000
+TIER3_INPUT_UA=2000000
+TIER4_FCC_UA=1500000
+TIER4_INPUT_UA=1000000
+# Optional hard safety cutoff in 0.1C: above it the daemon hands control
+# back to stock thermal immediately. 0 = disabled (tiers already limit hard).
 SAFETY_CUTOFF_TEMP=0
 # Periodically probe whether writing constant_charge_current sticks.
 CCC_PROBE=1
@@ -218,10 +230,11 @@ dump_diag_once() {
 
 while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
 sleep 5
-log "daemon v1.4 started pid=$$ mode=no-temp-tiers fcc_target=${FULL_FCC_UA} safety_cutoff=${SAFETY_CUTOFF_TEMP} stop_thermald=$STOP_THERMALD_WHILE_FULL"
+log "daemon v1.5 started pid=$$ temp_limit=$((TEMP_LIMIT / 10)).$((TEMP_LIMIT % 10))C fcc_target=${FULL_FCC_UA} safety_cutoff=${SAFETY_CUTOFF_TEMP} stop_thermald=$STOP_THERMALD_WHILE_FULL"
 dump_diag_once
 
 STATE="idle"
+THROTTLED=0
 TICK=0
 
 while true; do
@@ -243,6 +256,7 @@ while true; do
       thermald_resume
       log "not charging (status=$STATUS), stock control restored"
       STATE="idle"
+      THROTTLED=0
     fi
     write_status "idle"
     sleep 2
@@ -273,22 +287,45 @@ while true; do
     continue
   fi
 
-  # v1.4: no temperature tiers. Always full ceilings while charging.
-  thermald_pause
-  clear_thermal_throttle
-  apply_limits "$FULL_FCC_UA" "$FULL_INPUT_UA"
-  NEW_STATE="full"
+  # v1.5: full power below TEMP_LIMIT (50.0C), 2C-wide tiers above it.
+  if [ "$THROTTLED" = "1" ] && [ "$TEMP" -le "$TEMP_RECOVER" ]; then
+    THROTTLED=0
+    log "temp back to $((TEMP / 10)).$((TEMP % 10))C, full charge restored"
+  fi
+  [ "$TEMP" -ge "$TEMP_LIMIT" ] && THROTTLED=1
+
+  if [ "$THROTTLED" = "0" ]; then
+    thermald_pause
+    clear_thermal_throttle
+    apply_limits "$FULL_FCC_UA" "$FULL_INPUT_UA"
+    NEW_STATE="full"
+  else
+    # Keep mi_thermald paused through tier1/tier2: resuming it at the limit
+    # made it slam charge_control_limit back to 15/16 (seen in v1.1 log).
+    # Our own tier limits do the reduction; hand back to stock at +4.0C.
+    if [ "$TEMP" -lt $((TEMP_LIMIT + 40)) ]; then thermald_pause; else thermald_resume; fi
+    if [ "$TEMP" -lt $((TEMP_LIMIT + 20)) ]; then
+      apply_limits "$TIER1_FCC_UA" "$TIER1_INPUT_UA"; NEW_STATE="tier1"
+    elif [ "$TEMP" -lt $((TEMP_LIMIT + 40)) ]; then
+      apply_limits "$TIER2_FCC_UA" "$TIER2_INPUT_UA"; NEW_STATE="tier2"
+    elif [ "$TEMP" -lt $((TEMP_LIMIT + 60)) ]; then
+      apply_limits "$TIER3_FCC_UA" "$TIER3_INPUT_UA"; NEW_STATE="tier3"
+    else
+      apply_limits "$TIER4_FCC_UA" "$TIER4_INPUT_UA"; NEW_STATE="tier4"
+    fi
+  fi
 
   if [ "$NEW_STATE" != "$STATE" ]; then
     STATE="$NEW_STATE"
     snapshot "$STATE"
   fi
 
-  # Periodic snapshot + ccc probe every ~30s while charging
+  # Periodic snapshot every ~30s while charging; ccc probe only in full
+  # state (in tiers our own limit writes would mask the kernel's answer)
   TICK=$((TICK + 1))
   if [ "$TICK" -ge 30 ]; then
     TICK=0
-    ccc_probe
+    [ "$STATE" = "full" ] && ccc_probe
     snapshot "$STATE"
   fi
 

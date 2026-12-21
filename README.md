@@ -1,19 +1,24 @@
-# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.4
+# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.5
 
 仅限小米 MIX Flip 一代（代号 `ruyi`，原厂 67W HyperCharge、4780mAh）。
 安装脚本会校验设备代号，不是 ruyi 直接中止。已在 HyperOS 4 + KernelSU 系管理器（SukiSU Nova）实机验证。
 
-## 策略（v1.4：删除全部温度分档）
+## 策略（v1.5：50°C 起降功率）
 
-应用户要求，v1.4 删除了 v1.3 以前的全部电池温度分档。充电期间守护进程每 1 秒：
+守护进程每 1 秒读取电池温度（`/sys/class/power_supply/battery/temp`）：
 
-- 暂停 `mi_thermald`，清除其降功率投票（`charge_control_limit`）和所有充电相关 cooling device（battery/charg/usb 等）；
-- 把全部可写的充电电流上限节点写到满血值（电池侧 15A、输入 6.0A）；
-- 每约 30 秒做一次 ccc 探测：直接写 `constant_charge_current` 后读回，日志记录 `stuck`（写入生效）或 `overwritten`（被内核投票覆盖）。
+| 电池温度 | 行为 |
+|---|---|
+| < 50.0°C | 暂停 `mi_thermald` 并清除其降功率投票（`charge_control_limit` / 全部充电相关 cooling device），电流上限放开到满血（电池侧 15A、输入 6.0A） |
+| 50.0–51.9°C | 继续暂停 `mi_thermald`，模块自己限流：电池侧 8A、输入 4.5A |
+| 52.0–53.9°C | 继续暂停，限流：电池侧 5.5A、输入 3A |
+| 54.0–55.9°C | 交还原厂温控（恢复 `mi_thermald`），限流：电池侧 3A、输入 2A |
+| ≥ 56.0°C | 大幅限流：电池侧 1.5A、输入 1A |
 
-不再按电池温度降功率。电量 ≥85% 或未充电时不再干预，并恢复 `mi_thermald`（85% 以上是电压恒压收尾，不是温度控制）。
-
-可选保命线：`config.conf` 的 `SAFETY_CUTOFF_TEMP` 默认 0（禁用）；设为 550（55.0°C）后，电池温度达到该值时交还原厂温控。
+- 降功率后温度回落到 48.8°C 才恢复满血（防抖），阈值与各档电流可在 `config.conf` 改。
+- 电量 ≥85% 或未充电时不再干预，并恢复 `mi_thermald`（85% 以上是电压恒压收尾）。
+- 满血状态下每约 30 秒做一次 ccc 探测：直接写 `constant_charge_current` 后读回，日志记录 `stuck`（写入生效）或 `overwritten`（被内核投票覆盖）。
+- 可选硬熔断：`config.conf` 的 `SAFETY_CUTOFF_TEMP` 默认 0（禁用）；设为某温度后达到即交还原厂温控。
 
 ### 重要：模块删不掉的那一层
 
@@ -25,19 +30,20 @@
 - v1.1（45°C 以下暂停 `mi_thermald`）：投票 15→0，65–69% 电量、43–45°C 平均约 22W；但 45°C 恢复 `mi_thermald` 时电流被砸到约 0.3A。
 - v1.2（暂停延续到 48.9°C、49°C 交还）：58%→69% 约 4 分钟，平均进电池约 31W（起始 41.8°C）；45.0°C 切档时保持 5.82A（约 25W），不再断流。
 - v1.3（加 WebUI）：2026-12-21 冷机测试 7%→13%、电池 13–14°C，平均约 18.4W、峰值快照 19.1W，ccc 卡 5.0A（低温 JEITA）。
-- v1.4 待实测：看 ccc 探测结果与甜点区（电池 25–30°C、电量 <30%）峰值。
+- v1.4（删除全部温度分档 + ccc 探测）：交付后用户改为 50°C 起降功率，v1.5 在 v1.4 基础上恢复分档并把阈值抬到 50°C，ccc 探测与诊断转储保留。
+- v1.5 待实测：看 ccc 探测结果、甜点区（电池 25–30°C、电量 <30%）峰值与 50°C 切档是否平滑。
 
 ## 打包与安装
 
 ```sh
-zip -r Ruyi_67W_FullCharge_KSU_v1.4.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
+zip -r Ruyi_67W_FullCharge_KSU_v1.5.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
 ```
 
 1. KernelSU 管理器 → 模块 → 从存储安装，选择 zip（覆盖安装即可）。
 2. 重启。
 3. 用支持小米 67W 协议的充电器 + 6A 线充电，点模块的「操作」按钮看实时温度/电流/功率，或打开 WebUI。
 
-## 界面（v1.3 新增，v1.4 更新）
+## 界面（v1.3 新增，v1.5 更新）
 
 模块带 WebUI：在 KernelSU / SukiSU 管理器里点模块的「WebUI」按钮打开，
 每秒刷新显示当前充电功率（进电池）、电池电压/电流、USB 输入电压/电流、
@@ -53,6 +59,6 @@ zip -r Ruyi_67W_FullCharge_KSU_v1.4.zip module.prop customize.sh service.sh acti
 
 ## 风险
 
-v1.4 无温度保护：高温满血充电会让电池更热、老化更快，有鼓包风险；低温大电流充电有锂析出风险（内核 JEITA 仍在压，但不要指望它兜底所有情况）。
-充电请勿离人、避免边玩大型游戏、避免在高温环境/被窝里充电；电池温度可在 WebUI 实时看，超过 50°C 建议拔线降温。
+50°C 才降功率比原厂更激进：电池会更热、老化更快；低温大电流充电有锂析出风险（内核 JEITA 仍在压，但不要指望它兜底所有情况）。
+充电避免边玩大型游戏、避免在高温环境/被窝里充电；电池温度可在 WebUI 实时看。
 如机身异常发烫、鼓包或有异味，立即拔掉充电器并停用模块。刷机有风险，后果自负。

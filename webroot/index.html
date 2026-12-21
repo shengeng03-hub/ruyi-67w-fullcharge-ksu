@@ -33,7 +33,7 @@
 </head>
 <body>
 <h1>MIX Flip 一代 · 67W 满血充电</h1>
-<div class="sub">ruyi · KernelSU 模块 v1.4 · 每秒刷新</div>
+<div class="sub">ruyi · KernelSU 模块 v1.5 · 每秒刷新</div>
 
 <div class="hero">
   <div class="power"><span id="power">--.-</span><small> W</small></div>
@@ -60,7 +60,7 @@
   <div class="row"><span class="k">mi_thermald</span><span class="v" id="thermald">--</span></div>
 </div>
 
-<div class="foot" id="foot">v1.4 无温度分档 · 全程满血上限 · 内核 JEITA/恒压保护仍在</div>
+<div class="foot" id="foot">50°C 以下满血 · 50°C 起分级限流 · 54°C 交还原厂温控</div>
 
 <script>
 var MODDIR = "/data/adb/modules/ruyi_67w_fullcharge";
@@ -78,7 +78,9 @@ function $(id) { return document.getElementById(id); }
 function fmt(n, d) { return (Math.round(n * Math.pow(10, d)) / Math.pow(10, d)).toFixed(d); }
 
 var STATE_TEXT = {
-  full: "满血（无温度分档）", cutoff: "安全熔断（已交还原厂温控）",
+  full: "满血（50°C 以下）", tier1: "限流档 1（50–51.9°C）",
+  tier2: "限流档 2（52–53.9°C）", tier3: "限流档 3（54–55.9°C）",
+  tier4: "大幅限流（≥56°C）", cutoff: "安全熔断（已交还原厂温控）",
   taper: "85% 以上，原厂恒压收尾", idle: "未充电"
 };
 var PROBE_TEXT = {
@@ -127,7 +129,7 @@ function render(s) {
   var age = Math.floor(Date.now() / 1000) - s.ts;
   $("foot").innerHTML = age > 5
     ? "<span class='warn'>状态数据 " + age + " 秒未更新，守护进程可能未运行（装完需重启）</span>"
-    : "v1.4 无温度分档 · 全程满血上限 · 内核 JEITA/恒压保护仍在";
+    : "50°C 以下满血 · 50°C 起分级限流 · 54°C 交还原厂温控";
 }
 
 function refresh() {
