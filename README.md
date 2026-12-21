@@ -1,4 +1,4 @@
-# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.6
+# MIX Flip 一代 (ruyi) 67W 满血充电 — KernelSU 模块 v1.7
 
 v1.6 修复（审计发现）：v1.4/v1.5 清除充电冷却投票时用的 `*cp*` 匹配在 ruyi 上会误伤 CPU 冷却设备（`cpufreq-cpu*`、`cpu-cluster*`、`cpu-hotplug*`、`pause-cpu*`，已用实机 cooling device 清单核实），等于每秒把 CPU 温控投票清零、削弱 SoC 热保护；v1.6 只清充电路径设备（ruyi 上实际只有 `battery`）。另加：分档下切 0.3°C 防抖（避免温度在档位边界抖动时限流反复跳变刷日志）、`mi_thermald` 若被 init 重启会自动再次暂停、`status.json` 的目标电流改为实际档位值。50°C 分档策略与 v1.5 一致。
 
@@ -33,20 +33,20 @@ v1.6 修复（审计发现）：v1.4/v1.5 清除充电冷却投票时用的 `*cp
 - v1.2（暂停延续到 48.9°C、49°C 交还）：58%→69% 约 4 分钟，平均进电池约 31W（起始 41.8°C）；45.0°C 切档时保持 5.82A（约 25W），不再断流。
 - v1.3（加 WebUI）：2026-12-21 冷机测试 7%→13%、电池 13–14°C，平均约 18.4W、峰值快照 19.1W，ccc 卡 5.0A（低温 JEITA）。
 - v1.4（删除全部温度分档 + ccc 探测）：交付后用户改为 50°C 起降功率，v1.5 在 v1.4 基础上恢复分档并把阈值抬到 50°C，ccc 探测与诊断转储保留。
-- v1.5 未实测即被 v1.6 取代（审计发现冷却投票误清 CPU 温控设备，见上）。
-- v1.6 待实测：看 ccc 探测结果、甜点区（电池 25–30°C、电量 <30%）峰值与 50°C 切档是否平滑。
+- v1.5 实测（2026-12-21）：24%→84% 用时 22.2 分钟，平均进电池约 29.9W，峰值快照约 32.7W；ccc 探测 28 次全部 overwritten。后续研究确认：SM8650 的 JEITA/阶梯充电投票在 ADSP 电池管理固件（PMIC GLINK 后）运行，Linux 驱动只是转发投票，DTBO/内核/模块都抬不高固件投票上限，阶梯表在签名的 ADSP 固件镜像里。
+- v1.7：新增小米 XM 运行时杠杆探测。首次充电（满血状态、电量 <70%、电池温度 <40°C 护栏内）自动逐个试 `/sys/class/qcom-battery/` 的 `thermal_remove`、`remove_temp_limit`、`constant_power`（若存在）、`mtbf_current`，每阶段记录 ccc 与实际电流，结束或护栏触发立即恢复原值；日志看 `lever` 行。任一杠杆能抬高平台电流，后续版本会把它做成常驻策略（带 40°C/70% 护栏）；全无反应则确认平台就是固件阶梯表。另外建议手动开 HyperOS 的「提升充电速度」（设置→电池→更多设置，如有）单独对比一轮。
 
 ## 打包与安装
 
 ```sh
-zip -r Ruyi_67W_FullCharge_KSU_v1.6.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
+zip -r Ruyi_67W_FullCharge_KSU_v1.7.zip module.prop customize.sh service.sh action.sh uninstall.sh config.conf README.md webroot/index.html
 ```
 
 1. KernelSU 管理器 → 模块 → 从存储安装，选择 zip（覆盖安装即可）。
 2. 重启。
 3. 用支持小米 67W 协议的充电器 + 6A 线充电，点模块的「操作」按钮看实时温度/电流/功率，或打开 WebUI。
 
-## 界面（v1.3 新增，v1.5 更新）
+## 界面（v1.3 新增，v1.7 更新）
 
 模块带 WebUI：在 KernelSU / SukiSU 管理器里点模块的「WebUI」按钮打开，
 每秒刷新显示当前充电功率（进电池）、电池电压/电流、USB 输入电压/电流、

@@ -33,7 +33,7 @@
 </head>
 <body>
 <h1>MIX Flip 一代 · 67W 满血充电</h1>
-<div class="sub">ruyi · KernelSU 模块 v1.5 · 每秒刷新</div>
+<div class="sub">ruyi · KernelSU 模块 v1.7 · 每秒刷新</div>
 
 <div class="hero">
   <div class="power"><span id="power">--.-</span><small> W</small></div>
@@ -58,6 +58,9 @@
   <div class="row"><span class="k">输入限流</span><span class="v" id="icl">--</span></div>
   <div class="row"><span class="k">温控投票 ccl</span><span class="v" id="ccl">--</span></div>
   <div class="row"><span class="k">mi_thermald</span><span class="v" id="thermald">--</span></div>
+  <div class="row"><span class="k">充电泵 BQ2597x</span><span class="v" id="pump">--</span></div>
+  <div class="row"><span class="k">功率上限 power_max</span><span class="v" id="pmax">--</span></div>
+  <div class="row"><span class="k">杠杆探测</span><span class="v" id="lever">--</span></div>
 </div>
 
 <div class="foot" id="foot">50°C 以下满血 · 50°C 起分级限流 · 54°C 交还原厂温控</div>
@@ -106,6 +109,13 @@ function render(s) {
   $("icl").textContent = fmt(s.icl_ua / 1e6, 1) + " A";
   $("ccl").textContent = s.ccl;
   $("thermald").textContent = s.thermald_paused ? "已暂停（模块接管）" : "运行中（原厂温控）";
+  var pumpTxt = (s.pump_master ? "主泵✓" : "主泵✗") + " · " + (s.pump_slave ? "从泵✓" : "从泵✗");
+  $("pump").textContent = pumpTxt;
+  $("pmax").textContent = (s.power_max || "--") + (s.apdo_max ? " · APDO " + s.apdo_max : "");
+  var LEVER_TEXT = { off: "未开始", baseline: "基线采样中", thermal_remove: "试 thermal_remove",
+    remove_temp_limit: "试 remove_temp_limit", constant_power: "试 constant_power",
+    mtbf_current: "试 mtbf_current", done: "探测完成", aborted: "护栏触发已恢复" };
+  $("lever").textContent = LEVER_TEXT[s.lever_phase || "off"] || s.lever_phase;
 
   // Protocol inference: Xiaomi 67W negotiates ~8.5-11V on the USB side;
   // plain 5V means no fast-charge handshake.
